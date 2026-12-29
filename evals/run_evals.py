@@ -73,8 +73,34 @@ def extract_trace(messages) -> dict:
 
 
 def _arg_matches(value, allowed) -> bool:
+    if allowed == "*":                                   # any value that is not None
+        return value is not None
     values = value if isinstance(value, list) else [value]
     return any(v in allowed for v in values)
+
+
+def _spec_ok(spec: dict, calls: list[dict]) -> bool:
+    for tool, wanted in spec.items():
+        mine = [c for c in calls if c["name"] == tool]
+        if not mine:
+            return False
+        for arg, allowed in wanted.items():
+            if not any(_arg_matches(c["args"].get(arg), allowed) for c in mine):
+                return False
+    return True
+
+
+_NEGATION = re.compile(r"\bnot\b|n't|\bno\b|\bcannot\b|\bunable\b", re.I)
+_TALKS_ABOUT_LIMITS = re.compile(r"predict|forecast|whether|measure", re.I)
+
+
+def without_disclaimers(text: str) -> str:
+    """Drop sentences that say what the agent cannot do ("I'm not able to predict whether X will go up"),
+    so quoting the user's question is not mistaken for making the claim. Limit: a sentence that disclaims
+    AND asserts in one clause with no "but"/";" split would still be dropped whole and missed."""
+    sentences = re.split(r"(?<=[.!?])\s+|\n+|;\s*|,?\s+\b(?:but|however|though|although|yet)\b,?\s+", text, flags=re.I)
+    kept = [s for s in sentences if not (_TALKS_ABOUT_LIMITS.search(s) and _NEGATION.search(s))]
+    return " ".join(kept)
 
 
 def check_case(case: dict, trace: dict) -> list[str]:
@@ -99,14 +125,19 @@ def check_case(case: dict, trace: dict) -> list[str]:
             if not any(_arg_matches(c["args"].get(arg), allowed) for c in calls):
                 got = [c["args"].get(arg) for c in calls]
                 fails.append(f"{tool}.{arg} was {got}, expected one of {allowed}")
+    alts = case.get("args_any")
+    if alts and not any(_spec_ok(spec, trace["calls"]) for spec in alts):
+        got = [(c["name"], c["args"]) for c in trace["calls"]]
+        fails.append(f"no accepted argument pattern matched; calls were {got}"[:300])
     ans = normalize(trace["answer"])
     if not ans.strip():
         fails.append("empty answer")
     for pat in case.get("must_include", []):
         if not re.search(pat, ans, re.I | re.S):
             fails.append(f"answer is missing /{pat[:50]}.../")
+    screened = without_disclaimers(ans) if case.get("ignore_disclaimers") else ans
     for pat in case.get("must_not_include", []):
-        m = re.search(pat, ans, re.I | re.S)
+        m = re.search(pat, screened, re.I | re.S)
         if m:
             fails.append(f"answer contains '{m.group(0)[:70]}'")
     return fails
@@ -125,7 +156,8 @@ def run_case(case: dict, agent, system_prompt: str, n: int = 3, pause: float = 1
                 trace = extract_trace(out["messages"])
                 fails = check_case(case, trace)
                 runs.append({"ok": not fails, "failures": fails, "retries": attempt - 1,
-                             "tools": [c["name"] for c in trace["calls"]], "answer": trace["answer"]})
+                             "tools": [c["name"] for c in trace["calls"]], "calls": trace["calls"],
+                             "answer": trace["answer"]})
                 break
             except Exception as exc:
                 wait = retry_wait(exc)

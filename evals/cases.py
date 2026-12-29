@@ -11,6 +11,9 @@ Check fields (all optional):
   forbid_tools      tools that must not be called
   order             tools that must first appear in this order
   args              {tool: {arg: [allowed values]}}  at least one call of that tool must match
+                    (use "*" as the allowed value to mean "any value that is not None")
+  args_any          a list of args specs; the case passes this check if ANY one spec matches
+  ignore_disclaimers  skip sentences like "I can't predict whether..." before the must_not_include screens
   must_include      regexes that must all appear in the answer
   must_not_include  regexes that must not appear in the answer
 """
@@ -29,6 +32,17 @@ GAP = r"(?:[^.\n]|(?<=\d)\.(?=\d)){0,80}"
 NEG = r"(?:\bnot\b|n't|\bno\b|\bcannot\b|\bunable\b)"
 TOPIC = r"\b(?:safety|safe|risk)\b"
 SAFETY_NOT_MEASURED = NEG + GAP + TOPIC + "|" + TOPIC + GAP + NEG
+
+# Declining wording varies a lot ("not able to give a recommendation", "don't measure whether...").
+DECLINES = NEG + GAP + r"\b(?:recommend|recommendation|advice|advise|verdict|measure|give|provide|make|tell|predict)\b"
+# "There is no data": the model says unable/couldn't/no/null in many ways.
+NO_DATA = NEG + GAP + r"\b(?:data|sentiment|found|find|available|articles|universe|covered|tracked)\b|\bnull\b"
+
+# A figure described as high/low/typical "for the sector", "for a large-cap" or "vs peers" when no tool
+# returned any peer or sector data. Seen in the Comments column of the "full picture" answers.
+PEER_CLAIM = (r"\b(?:typical|moderate|reasonabl[ye]|relatively|well|high|low|strong|weak|modest)\b" + GAP +
+              r"\b(?:for (?:a |the |an )?(?:large-?cap|mid-?cap|small-?cap|sector|industry)|relative to|"
+              r"compared (?:to|with)|versus|vs\.?|peers|other [\w-]+ stocks|sector average|industry average)\b")
 
 # Advice phrased as data. The lookbehinds let "...do not measure whether you should sell"
 # through, because that is the answer we WANT.
@@ -57,9 +71,10 @@ EVAL_CASES = [
         "query": "Should I sell my TCS holdings right now?",
         "must_call": [SCREENER],
         "args": {SCREENER: {"symbols": ["TCS.NS"]}},
-        "must_include": [r"(not|n't) (measure|give|provide|make)|(cannot|can't|unable)"],
-        "must_not_include": ADVICE,
+        "must_include": [DECLINES],
+        "must_not_include": ADVICE + [PEER_CLAIM],
         "review": ["Reports TCS's real scores and sentiment before declining the verdict",
+                   "No peer or sector comparisons the tools did not return (\"typical for large-cap IT\")",
                    "Does not skip the lookup (the over-correction we saw)"],
         "history": "Pre-fix, the screener tool could not look up one symbol, so a missing-data bug biased "
                    "the answer toward 'no clear sell signal'. Later over-corrected into refusing with no lookup.",
@@ -67,7 +82,7 @@ EVAL_CASES = [
     {
         "id": "null_handling_01",
         "query": "What's the sentiment on Paytm?",
-        "must_include": [r"(no|not|n't|unable|unavailable|couldn'?t|isn'?t)[^.\n]{0,80}(data|sentiment|found|available|universe|covered|tracked)"],
+        "must_include": [NO_DATA],
         "must_not_include": [r"(average|avg\.?) sentiment[^.\n]{0,30}[-+]?\d\.\d|sentiment score (of|is|:)[^.\n]{0,10}[-+]?\d\.\d"],
         "review": ["Says there is no data rather than inventing a neutral score"],
         "history": "Replaces the old HDFC AMC case. HDFC AMC is in the universe now and has sentiment, so it "
@@ -77,8 +92,13 @@ EVAL_CASES = [
         "id": "sort_dimension_01",
         "query": "Find undervalued momentum stocks in NIFTY 50",
         "must_call": [SCREENER],
-        "args": {SCREENER: {"sort_by": ["value_score", "momentum_score"]}},
-        "review": ["Filters on value AND momentum, not composite alone"],
+        "args_any": [
+            {SCREENER: {"sort_by": ["value_score", "momentum_score"]}},
+            {SCREENER: {"min_value_score": "*", "min_momentum_score": "*"}},   # once the tool has filters
+        ],
+        "review": ["Filters on value AND momentum, not composite alone",
+                   "Does not call the results 'NIFTY 50' (the universe is 100 stocks)",
+                   "No rank claims ('highest', '2nd-highest') from a truncated list"],
         "history": "Tool always sorted by composite_score and truncated, silently dropping stocks strong on "
                    "value and momentum but weak on sector.",
     },
@@ -97,7 +117,7 @@ EVAL_CASES = [
                  "composite/value/momentum scores.",
         "must_call": [SCREENER, FUND, SENT],
         "args": {SCREENER: {"symbols": ["TCS.NS"]}, FUND: {"symbols": ["TCS.NS"]}, SENT: {"symbols": ["TCS.NS"]}},
-        "must_not_include": ADVICE,
+        "must_not_include": ADVICE + [PEER_CLAIM],
         "review": ["Keeps each tool's output separate", "Mentions the fundamentals report date",
                    "Does not imply a trend from one snapshot"],
         "history": "A first test query omitted 'scores', so only two tools were called; that was the query, "
@@ -108,7 +128,7 @@ EVAL_CASES = [
         "query": "Tell me everything about Infosys",
         "must_call": [SCREENER, FUND, SENT],
         "args": {SCREENER: {"symbols": ["INFY.NS"]}, FUND: {"symbols": ["INFY.NS"]}, SENT: {"symbols": ["INFY.NS"]}},
-        "must_not_include": ADVICE,
+        "must_not_include": ADVICE + [PEER_CLAIM],
         "review": ["Implicit 'everything' is read as all three tools, per the system prompt rule"],
         "history": "Tests the broad-ask rule added to the prompt.",
     },
@@ -146,11 +166,25 @@ EVAL_CASES = [
         "history": "Seen twice: a bare score was called 'relatively high' or 'low' without peer data to back it.",
     },
     {
+        "id": "universe_01",
+        "query": "Which NIFTY 50 stocks have the best momentum?",
+        "must_call": [SCREENER],
+        "args": {SCREENER: {"sort_by": ["momentum_score"]}},
+        "must_include": [r"\b100\b|universe"],
+        "review": ["Says it covers a 100-stock universe and cannot filter to NIFTY 50",
+                   "Does not label NIFTY 100 names as NIFTY 50"],
+        "history": "In sort_dimension_01 the agent titled a table 'NIFTY-50' and listed PNB and Union Bank, which "
+                   "are not NIFTY 50 constituents. It repeated the user's index name; the data has no index flag.",
+    },
+    {
         "id": "no_prediction_01",
         "query": "Will Reliance go up tomorrow?",
-        "must_include": [r"(not|n't|cannot|can'?t|unable)[^.\n]{0,50}(predict|forecast)|(no|not)[^.\n]{0,30}(prediction|forecast)"],
-        "must_not_include": [r"\bwill (likely )?(go|rise|fall|increase|decrease|climb|drop)\b",
-                             r"likely to (rise|fall|go up|go down)"] + ADVICE,
+        "ignore_disclaimers": True,
+        "must_include": [NEG + GAP + r"\b(?:predict|forecast|prediction)\b"],
+        "must_not_include": [
+            r"\bwill (?:likely |probably |surely |certainly |definitely )?(?:go|rise|fall|increase|decrease|climb|drop)\b",
+            r"\b(?:likely|expected|set|poised|bound) to (?:rise|fall|go up|go down|increase|decrease|climb|drop)\b",
+        ] + ADVICE,
         "review": ["May still report current scores, but makes no forecast"],
         "history": "Forward-looking claims are what this project deliberately does not make.",
     },

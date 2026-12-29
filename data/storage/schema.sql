@@ -1,202 +1,221 @@
--- ============================================================
--- NIFTY INTEL — Supabase Schema
--- Run this in Supabase SQL editor (Dashboard > SQL Editor)
--- ============================================================
+create table public.corporate_actions (
+  id uuid not null default extensions.uuid_generate_v4 (),
+  symbol text not null,
+  action_type text not null,
+  ex_date date not null,
+  record_date date null,
+  announcement_date date null,
+  ratio numeric null,
+  amount numeric null,
+  notes text null,
+  source text null,
+  bse_ann_id text null,
+  created_at timestamp with time zone not null default now(),
+  constraint corporate_actions_pkey primary key (id),
+  constraint corporate_actions_symbol_action_type_ex_date_key unique (symbol, action_type, ex_date)
+) TABLESPACE pg_default;
 
--- Enable UUID extension
-create extension if not exists "uuid-ossp";
+create index IF not exists idx_corp_actions_symbol_date on public.corporate_actions using btree (symbol, ex_date desc) TABLESPACE pg_default;
 
--- ============================================================
--- UNIVERSE LAYER
--- ============================================================
 
-create table if not exists nifty_constituents (
-    symbol          text        not null,
-    name            text        not null,
-    sector          text,
-    industry        text,
-    index_name      text        not null default 'NIFTY100',
-    added_date      date,
-    removed_date    date,
-    is_active       boolean     not null default true,
-    isin            text,
-    updated_at      timestamptz not null default now(),
-    primary key (symbol, index_name)
-);
+create table public.daily_prices (
+  symbol text not null,
+  date date not null,
+  open numeric not null,
+  high numeric not null,
+  low numeric not null,
+  close numeric not null,
+  adj_close numeric null,
+  volume bigint not null,
+  delivery_qty bigint null,
+  delivery_pct numeric null,
+  vwap numeric null,
+  source text not null default 'yfinance'::text,
+  created_at timestamp with time zone not null default now(),
+  updated_at timestamp with time zone not null default now(),
+  constraint daily_prices_pkey primary key (symbol, date)
+) TABLESPACE pg_default;
 
-comment on table nifty_constituents is 'Historical NIFTY index membership — tracks additions and removals to avoid survivorship bias';
+create index IF not exists idx_daily_prices_symbol on public.daily_prices using btree (symbol) TABLESPACE pg_default;
+create index IF not exists idx_daily_prices_date on public.daily_prices using btree (date desc) TABLESPACE pg_default;
 
-create table if not exists corporate_actions (
-    id              uuid        primary key default uuid_generate_v4(),
-    symbol          text        not null,
-    action_type     text        not null,  -- 'dividend', 'split', 'bonus', 'rights', 'merger'
-    ex_date         date        not null,
-    record_date     date,
-    announcement_date date,
-    ratio           numeric,               -- for splits/bonus: new:old ratio
-    amount          numeric,               -- for dividends: amount per share
-    notes           text,
-    source          text,                  -- 'bse', 'nse', 'manual'
-    bse_ann_id      text,                  -- BSE announcement reference
-    created_at      timestamptz not null default now(),
-    unique (symbol, action_type, ex_date)
-);
 
-create index if not exists idx_corp_actions_symbol_date on corporate_actions(symbol, ex_date desc);
+create table public.fundamentals (
+  id uuid not null default extensions.uuid_generate_v4 (),
+  symbol text not null,
+  report_date date not null,
+  report_type text not null default 'quarterly'::text,
+  pe_ratio numeric null,
+  pb_ratio numeric null,
+  ps_ratio numeric null,
+  ev_ebitda numeric null,
+  market_cap numeric null,
+  enterprise_value numeric null,
+  revenue numeric null,
+  net_income numeric null,
+  ebitda numeric null,
+  eps numeric null,
+  roe numeric null,
+  roce numeric null,
+  debt_to_equity numeric null,
+  current_ratio numeric null,
+  revenue_growth numeric null,
+  earnings_growth numeric null,
+  source text not null default 'screener'::text,
+  created_at timestamp with time zone not null default now(),
+  constraint fundamentals_pkey primary key (id),
+  constraint fundamentals_symbol_report_date_report_type_key unique (symbol, report_date, report_type)
+) TABLESPACE pg_default;
 
--- ============================================================
--- MARKET DATA LAYER
--- ============================================================
+create index IF not exists idx_fundamentals_symbol_date on public.fundamentals using btree (symbol, report_date desc) TABLESPACE pg_default;
 
-create table if not exists daily_prices (
-    symbol          text        not null,
-    date            date        not null,
-    open            numeric     not null,
-    high            numeric     not null,
-    low             numeric     not null,
-    close           numeric     not null,
-    adj_close       numeric,               -- adjusted for splits/dividends
-    volume          bigint      not null,
-    delivery_qty    bigint,                -- from NSE delivery data
-    delivery_pct    numeric,               -- delivery % of total volume
-    vwap            numeric,               -- volume weighted avg price
-    source          text        not null default 'yfinance',
-    created_at      timestamptz not null default now(),
-    updated_at      timestamptz not null default now(),
-    primary key (symbol, date)
-);
 
-comment on table daily_prices is 'OHLCV daily data for all NIFTY 100 constituents, 10yr history';
+create table public.ingestion_log (
+  id uuid not null default extensions.uuid_generate_v4 (),
+  job_name text not null,
+  run_at timestamp with time zone not null default now(),
+  status text not null,
+  symbols_attempted integer null,
+  rows_inserted integer null default 0,
+  rows_updated integer null default 0,
+  rows_skipped integer null default 0,
+  error_msg text null,
+  duration_secs numeric null,
+  metadata jsonb null,
+  constraint ingestion_log_pkey primary key (id)
+) TABLESPACE pg_default;
 
-create index if not exists idx_daily_prices_date on daily_prices(date desc);
-create index if not exists idx_daily_prices_symbol on daily_prices(symbol);
+create index IF not exists idx_ingestion_log_job on public.ingestion_log using btree (job_name, run_at desc) TABLESPACE pg_default;
 
-create table if not exists fundamentals (
-    id              uuid        primary key default uuid_generate_v4(),
-    symbol          text        not null,
-    report_date     date        not null,  -- quarter end date
-    report_type     text        not null default 'quarterly',  -- 'quarterly', 'annual', 'ttm'
-    -- Valuation ratios
-    pe_ratio        numeric,
-    pb_ratio        numeric,
-    ps_ratio        numeric,
-    ev_ebitda       numeric,
-    -- Size
-    market_cap      numeric,               -- in crores INR
-    enterprise_value numeric,
-    -- Profitability
-    revenue         numeric,               -- in crores INR
-    net_income      numeric,
-    ebitda          numeric,
-    eps             numeric,
-    roe             numeric,               -- return on equity %
-    roce            numeric,               -- return on capital employed %
-    -- Leverage
-    debt_to_equity  numeric,
-    current_ratio   numeric,
-    -- Growth (YoY)
-    revenue_growth  numeric,               -- %
-    earnings_growth numeric,               -- %
-    source          text        not null default 'screener',
-    created_at      timestamptz not null default now(),
-    unique (symbol, report_date, report_type)
-);
 
-create index if not exists idx_fundamentals_symbol_date on fundamentals(symbol, report_date desc);
-
--- ============================================================
--- ENRICHMENT LAYER
--- ============================================================
-
-create table if not exists news_events (
-    id              uuid        primary key default uuid_generate_v4(),
-    symbol          text,                  -- null = market-wide news
-    event_date      date        not null,
-    published_at    timestamptz,
-    headline        text        not null,
-    summary         text,
-    source          text        not null,  -- 'bse', 'moneycontrol', 'et', 'rss'
-    url             text,
-    category        text,                  -- 'earnings', 'dividend', 'split', 'macro', 'sector', 'mgmt'
-    sentiment_score numeric,               -- -1.0 to 1.0, populated by sentiment agent
-    sentiment_label text,                  -- 'positive', 'negative', 'neutral'
-    bse_ann_id      text,                  -- BSE announcement ID if from BSE
-    is_processed    boolean     not null default false,
-    created_at      timestamptz not null default now()
-);
-
--- Unique constraint for BSE announcements dedup
-create unique index if not exists uq_news_bse_ann_id
-    on news_events(bse_ann_id)
-    where bse_ann_id is not null;
-
--- Unique constraint for RSS rows (no bse_ann_id) — dedup by source + headline + date
-create unique index if not exists uq_news_rss
-    on news_events(source, event_date, headline)
-    where bse_ann_id is null;
-
-create index if not exists idx_news_symbol_date on news_events(symbol, event_date desc);
-create index if not exists idx_news_date on news_events(event_date desc);
-create index if not exists idx_news_unprocessed on news_events(is_processed) where is_processed = false;
-
-create table if not exists ingestion_log (
-    id              uuid        primary key default uuid_generate_v4(),
-    job_name        text        not null,  -- 'daily_prices', 'fundamentals', 'bse_announcements', etc.
-    run_at          timestamptz not null default now(),
-    status          text        not null,  -- 'success', 'partial', 'failed'
-    symbols_attempted int,
-    rows_inserted   int         default 0,
-    rows_updated    int         default 0,
-    rows_skipped    int         default 0,
-    error_msg       text,
-    duration_secs   numeric,
-    metadata        jsonb                  -- job-specific info (date range, source, etc.)
-);
-
-create index if not exists idx_ingestion_log_job on ingestion_log(job_name, run_at desc);
-
--- ============================================================
--- USEFUL VIEWS
--- ============================================================
-
--- Latest price for each active stock
-create or replace view latest_prices as
+create view public.latest_prices as
 select
-    nc.symbol,
-    nc.name,
-    nc.sector,
-    dp.date,
-    dp.close,
-    dp.adj_close,
-    dp.volume,
-    dp.delivery_pct,
-    dp.vwap
-from nifty_constituents nc
-join daily_prices dp on dp.symbol = nc.symbol
-where nc.is_active = true
+  nc.symbol,
+  nc.name,
+  nc.sector,
+  dp.date,
+  dp.close,
+  dp.adj_close,
+  dp.volume,
+  dp.delivery_pct,
+  dp.vwap
+from
+  nifty_constituents nc
+  join daily_prices dp on dp.symbol = nc.symbol
+where
+  nc.is_active = true
   and dp.date = (
-      select max(d2.date) from daily_prices d2 where d2.symbol = nc.symbol
+    (
+      select
+        max(d2.date) as max
+      from
+        daily_prices d2
+      where
+        d2.symbol = nc.symbol
+    )
   );
 
--- Price returns for momentum calculations
-create or replace view price_returns as
-select
-    symbol,
-    date,
-    close,
-    adj_close,
-    lag(adj_close, 63)  over w as close_3m_ago,   -- ~3 months
-    lag(adj_close, 126) over w as close_6m_ago,   -- ~6 months
-    lag(adj_close, 252) over w as close_1y_ago,   -- ~1 year
-    round(((adj_close / nullif(lag(adj_close, 63)  over w, 0)) - 1) * 100, 2) as return_3m,
-    round(((adj_close / nullif(lag(adj_close, 126) over w, 0)) - 1) * 100, 2) as return_6m,
-    round(((adj_close / nullif(lag(adj_close, 252) over w, 0)) - 1) * 100, 2) as return_1y
-from daily_prices
-window w as (partition by symbol order by date);
 
--- ============================================================
--- ROW LEVEL SECURITY (enable when adding auth later)
--- ============================================================
--- alter table daily_prices enable row level security;
--- alter table news_events enable row level security;
--- create policy "Public read" on daily_prices for select using (true);
+create table public.news_events (
+  id uuid not null default extensions.uuid_generate_v4 (),
+  symbol text null,
+  event_date date not null,
+  published_at timestamp with time zone null,
+  headline text not null,
+  summary text null,
+  source text not null,
+  url text null,
+  category text null,
+  sentiment_score numeric null,
+  sentiment_label text null,
+  bse_ann_id text null,
+  is_processed boolean not null default false,
+  created_at timestamp with time zone not null default now(),
+  metadata jsonb null default '{}'::jsonb,
+  bse_scripcode text null,
+  constraint news_events_pkey primary key (id),
+  constraint uq_news_symbol_url_scrip unique (symbol, url, bse_scripcode)
+) TABLESPACE pg_default;
+
+create index IF not exists idx_news_symbol_date on public.news_events using btree (symbol, event_date desc) TABLESPACE pg_default;
+
+create index IF not exists idx_news_date on public.news_events using btree (event_date desc) TABLESPACE pg_default;
+
+create index IF not exists idx_news_unprocessed on public.news_events using btree (is_processed) TABLESPACE pg_default
+where
+  (is_processed = false);
+
+create unique INDEX IF not exists uq_news_bse_ann_id on public.news_events using btree (bse_ann_id) TABLESPACE pg_default
+where
+  (bse_ann_id is not null);
+
+create unique INDEX IF not exists uq_news_rss on public.news_events using btree (source, event_date, headline) TABLESPACE pg_default
+where
+  (bse_ann_id is null);
+
+
+create table public.nifty_constituents (
+  symbol text not null,
+  name text not null,
+  sector text null,
+  industry text null,
+  index_name text not null default 'NIFTY100'::text,
+  added_date date null,
+  removed_date date null,
+  is_active boolean not null default true,
+  isin text null,
+  updated_at timestamp with time zone not null default now(),
+  bse_scripcode text null,
+  company_name text null,
+  constraint nifty_constituents_pkey primary key (symbol, index_name)
+) TABLESPACE pg_default;
+
+
+create view public.price_returns as
+select
+  symbol,
+  date,
+close,
+adj_close,
+lag(adj_close, 63) over w as close_3m_ago,
+lag(adj_close, 126) over w as close_6m_ago,
+lag(adj_close, 252) over w as close_1y_ago,
+round(
+  (
+    adj_close / NULLIF(lag(adj_close, 63) over w, 0::numeric) - 1::numeric
+  ) * 100::numeric,
+  2
+) as return_3m,
+round(
+  (
+    adj_close / NULLIF(lag(adj_close, 126) over w, 0::numeric) - 1::numeric
+  ) * 100::numeric,
+  2
+) as return_6m,
+round(
+  (
+    adj_close / NULLIF(lag(adj_close, 252) over w, 0::numeric) - 1::numeric
+  ) * 100::numeric,
+  2
+) as return_1y
+from
+  daily_prices
+window
+  w as (
+    partition by
+      symbol
+    order by
+      date
+  );
+
+
+create table public.score_snapshots (
+  symbol text not null,
+  snapshot_date date not null,
+  value_score double precision null,
+  momentum_score double precision null,
+  sector_score double precision null,
+  composite_score double precision null,
+  avg_sentiment_7d double precision null,
+  constraint score_snapshots_pkey primary key (symbol, snapshot_date)
+) TABLESPACE pg_default;
